@@ -1,0 +1,37 @@
+experiment,case,klines_per_s,mhz,threshold_dbm,desense_db
+amount,idle,0,2402,-18.1,-0.0
+amount,idle,0,2426,-23.2,-0.0
+amount,idle,0,2440,<-24,0.0
+amount,idle,0,2480,<-24,0.0
+amount,unthrottled,1404,2402,-7.2,10.9
+amount,unthrottled,1404,2426,-17.2,6.0
+amount,unthrottled,1404,2440,-21.9,2.1
+amount,unthrottled,1404,2480,-18.7,5.3
+amount,1000 klines/s,948,2402,-7.4,10.6
+amount,1000 klines/s,948,2426,-17.6,5.6
+amount,1000 klines/s,948,2440,-21.6,2.4
+amount,1000 klines/s,948,2480,-20.6,3.4
+amount,700 klines/s,672,2402,-7.7,10.3
+amount,700 klines/s,672,2426,-18.3,4.9
+amount,700 klines/s,672,2440,-22.4,1.6
+amount,700 klines/s,672,2480,-22.6,1.4
+amount,500 klines/s,482,2402,-7.9,10.1
+amount,500 klines/s,482,2426,-18.7,4.5
+amount,500 klines/s,482,2440,-23.2,0.8
+amount,500 klines/s,482,2480,<-24,0.0
+amount,300 klines/s,291,2402,-8.9,9.1
+amount,300 klines/s,291,2426,-19.5,3.7
+amount,300 klines/s,291,2440,<-24,0.0
+amount,300 klines/s,291,2480,<-24,0.0
+amount,150 klines/s,147,2402,-9.3,8.7
+amount,150 klines/s,147,2426,-19.3,3.9
+amount,150 klines/s,147,2440,<-24,0.0
+amount,150 klines/s,147,2480,<-24,0.0
+amount,80 klines/s,78,2402,-10.2,7.8
+amount,80 klines/s,78,2426,-21.3,1.9
+amount,80 klines/s,78,2440,<-24,0.0
+amount,80 klines/s,78,2480,<-24,0.0
+amount,idle,0,2402,-18.0,0.0
+amount,idle,0,2426,-23.2,0.0
+amount,idle,0,2440,<-24,0.0
+amount,idle,0,2480,<-24,0.0

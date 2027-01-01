@@ -10,7 +10,7 @@ under each PSRAM workload. For every case, binary search finds the TX power
 (dBm) at which 50% of packets arrive; desense (dB) is the increase over the idle
 baseline.
 
-A full run takes about 5 minutes. Swap --receiver and --transmitter to measure
+A full run takes about 3 minutes. Swap --receiver and --transmitter to measure
 the other board.
 """
 
@@ -29,6 +29,7 @@ from pathlib import Path
 # BLE RF channels 0, 12, 19, 39 -> 2402, 2426, 2440, 2480 MHz.
 # Channels 0, 12, and 39 correspond to BLE advertising channels 37, 38, and 39.
 CHANNELS = (0, 12, 19, 39)
+MAX_IDLE_SPREAD_DB = 3.0  # Idle rows further apart than this mean outside interference.
 TX_POWERS_DBM = tuple(range(18, -25, -3))  # ESP32-S3 BLE TX levels (+18 to -24 dBm, 3 dB steps).
 DTM_PACKET_US = 625  # BLE 1M PHY DTM slot period (1,600 packets/s).
 LISTEN_MS = 150
@@ -57,7 +58,7 @@ IDLE = Case("idle")
 
 # Drive strength 3 (1/8) is excluded from `strength` because our boards fail to boot at 1/8.
 EXPERIMENTS: dict[str, tuple[Case, ...]] = {
-    # DQ0-DQ3 exit the package to external QSPI flash; DQ4-DQ7 stay inside the SiP package.
+    # DQ0-DQ3 also run across the board to external flash. DQ4-DQ7 need no connection there.
     "wires": (
         IDLE,
         Case("all 8 DQ (random)", "read random"),
@@ -307,6 +308,16 @@ def compute_desense(measurements: list[Measurement]) -> None:
         ]
 
 
+def disturbed_mhz(measurements: list[Measurement]) -> list[int]:
+    """Frequencies at which the idle rows disagree, which spoils the baseline."""
+    idle = [m.desense for m in measurements if not m.case.traffic]
+    return [
+        channel_mhz(ch)
+        for ch, column in zip(CHANNELS, zip(*idle))
+        if max(column) - min(column) > MAX_IDLE_SPREAD_DB
+    ]
+
+
 def print_table(measurements: list[Measurement]) -> None:
     """Print a compact summary table of desense (dB) per frequency."""
     header = "".join(f"{channel_mhz(ch):8d}" for ch in CHANNELS)
@@ -315,6 +326,12 @@ def print_table(measurements: list[Measurement]) -> None:
         values = "".join(f"{db:8.1f}" for db in m.desense)
         rate = f"   {m.klines_per_s:5d} klines/s" if m.klines_per_s else ""
         print(f"  {m.case.label:36}{values}{rate}", flush=True)
+    for mhz in disturbed_mhz(measurements):
+        print(
+            f"  warning: idle rows differ by more than {MAX_IDLE_SPREAD_DB:g} dB at {mhz} MHz; "
+            "repeat this experiment",
+            flush=True,
+        )
 
 
 def write_csv(path: Path, experiment: str, measurements: list[Measurement]) -> None:

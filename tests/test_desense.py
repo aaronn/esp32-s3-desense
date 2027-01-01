@@ -142,6 +142,18 @@ class ExperimentTests(unittest.TestCase):
             self.assertEqual(rows[0]["threshold_dbm"], "<-24")
             self.assertEqual(rows[2]["threshold_dbm"], ">18")
 
+    def test_flags_frequencies_where_idle_rows_disagree(self) -> None:
+        # Measured on hardware: the first idle row was disturbed at 2440 MHz.
+        measurements = [
+            desense.Measurement(desense.IDLE, [-16.5, -20.5, -13.8, None], 0),
+            desense.Measurement(
+                desense.Case("busy", "read random"), [-6.1, -15.4, -18.3, -20.4], 932
+            ),
+            desense.Measurement(desense.IDLE, [-16.6, -22.0, -21.8, None], 0),
+        ]
+        desense.compute_desense(measurements)
+        self.assertEqual(desense.disturbed_mhz(measurements), [2440])
+
     def test_aborts_if_first_case_fails(self) -> None:
         class FailingTransmitter(FakeBoard):
             def command(self, cmd: str, timeout_s: float = 5.0) -> dict[str, int | str]:

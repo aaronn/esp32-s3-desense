@@ -1,56 +1,56 @@
 # esp32-s3-desense
 
-**An ESP32-S3R8 loses up to 12 dB of Bluetooth LE receiver sensitivity while reading its in-package octal PSRAM at 80 MHz.**
+**When an ESP32-S3R8 reads its own PSRAM, its Bluetooth receiver goes deaf to weak signals.**
 
-In practice this looks like BLE links that work on the bench but fail across the room, and only while the device is busy. In our weak-signal connection test, 39–48 of 50 connection attempts failed while reading PSRAM at full speed, compared to 3–4 with PSRAM idle.
+The R8 is 8 MB of PSRAM in the same package as the radio. Reading it makes electrical noise right next to the receiver. On our boards, Bluetooth then needed 10 to 13 dB more signal to get through. That's 10 to 20 times the power.
 
-This repository reproduces and isolates the effect using two ESP32-S3R8 boards and two USB cables.
+We found it because our own device missed connection requests, but only while it was busy and the signal was weak. A bare board that does nothing but read PSRAM fails the same way: 39 to 48 of 50 connection attempts failed at full speed, compared to 5 or 6 with PSRAM idle.
 
-## Why it happens
-
-The ESP32-S3R8 integrates an 8 MB octal DDR PSRAM die inside the same QFN package as the SoC. During reads, the PSRAM die drives eight data lines (`DQ0–DQ7`) and the `DQS` strobe; ESP-IDF leaves the PSRAM's output drive strength (`MR0[1:0]`) at its maximum setting (`0`). That switching noise couples directly into the 2.4 GHz radio inside the package via two components:
-
-- **Clock/strobe harmonic at 2402 MHz:** Even when reading all zeros (no `DQ` transitions), the 80 MHz `DQS` strobe's 30th harmonic lands on 2400 MHz, costing 8.7–11.7 dB on BLE advertising channel 37 (2402 MHz).
-- **Broadband data switching:** Across other channels such as 2426 MHz (advertising channel 38), all-zeros reads are quiet, while switching `DQ0–DQ7` degrades sensitivity by up to ~7 dB.
+If your ESP32-S3 drops out under load, this may be your problem too. Such reports often end without a cause. [This S3R8 board](https://github.com/esphome/issues/issues/6456), for example, had Wi-Fi that got worse at about 5 meters. We found none that considers the PSRAM. With a second board and two USB cables, you can check yours.
 
 ## Evidence
 
-Each table shows desense in dB: how much stronger the transmitter had to be for 50% packet reception compared to an idle PSRAM. Run-to-run variation is roughly 1–2 dB, so treat differences under 3 dB as noise.
+Each table shows desense: how many dB more TX power it takes for half the packets to arrive, compared to idle PSRAM. Treat differences under 3 dB as noise. PSRAM runs at 80 MHz, as in Arduino's builds for this chip.
 
-**Reads are loud; writes are not.** Using GDMA with both CPU cores idle isolates bus direction. On reads the PSRAM die drives the bus; on writes the SoC does.
+**Reads are loud, writes are not.** The PSRAM drives the bus on reads, the SoC on writes. GDMA does the transfers while both cores are idle.
 
-| GDMA traffic at 2402 MHz | Board A | Board B |
+| At 2402 MHz | Board A | Board B |
 | --- | ---: | ---: |
-| PSRAM read (CPUs idle) | 10.3 dB | 9.3 dB |
-| PSRAM write (CPUs idle) | 2.0 dB | 2.6 dB |
+| PSRAM read | 10.6 dB | 9.3 dB |
+| PSRAM write | 1.7 dB | 2.6 dB |
 
-**Lowering PSRAM output drive strength cuts the noise.** Overriding `MR0[1:0]` before timing calibration scales down both broadband and `DQS`-only desense.
+**Lower PSRAM drive strength cuts the noise.** ESP-IDF always sets the maximum.
 
-| MR0 drive strength at 2402 MHz (Board A) | Random data | All zeros (`DQS` only) |
+| `MR0` drive strength, 2402 MHz | Board A | Board B |
 | --- | ---: | ---: |
-| Full (`0`, ESP-IDF default) | 12.0 dB | 9.2 dB |
-| Half (`1`) | 7.2 dB | 3.4 dB |
-| Quarter (`2`) | 3.7 dB | 0.9 dB |
+| Full (`0`) | 13.0 dB | 11.0 dB |
+| Half (`1`) | 8.6 dB | 8.0 dB |
+| Quarter (`2`) | 4.7 dB | 5.1 dB |
 
-**In-package traces alone are enough.** On a module with external QSPI flash, `DQ0–DQ3` exit the package to the flash chip while `DQ4–DQ7` stay entirely inside the SiP package. Measuring at 2426 MHz removes the 2400 MHz `DQS` harmonic and isolates data-line switching (four lines switching in phase).
+**The lines inside the package are enough.** `DQ0-DQ3` also run across the board to the external flash. `DQ4-DQ7` have pins too, but nothing is connected to them on our boards. The data decides which lines switch.
 
-| Lines switching in phase at 2426 MHz | Board A | Board B |
+| Lines switching in phase, 2426 MHz | Board A | Board B |
 | --- | ---: | ---: |
-| None (all zeros) | -2.7 dB | 1.1 dB |
-| `DQ0–DQ3` (shared with external flash) | 3.7 dB | 5.9 dB |
-| `DQ4–DQ7` (in-package only) | 6.8 dB | 6.7 dB |
+| None (all zeros) | 0.2 dB | 0.8 dB |
+| `DQ0-DQ3` | 2.2 dB | 4.9 dB |
+| `DQ4-DQ7` | 7.2 dB | 4.7 dB |
 
-**Scope caveat:** Both boards measured so far are the same PCB model. Because `DQ4–DQ7` coupling happens inside the ESP32-S3R8 package, we expect other S3R8 boards to behave similarly, but have not verified other layouts yet. If you run this on a different board, open an issue with your CSV files.
+At 2402 MHz even zeros are loud. Our best explanation is the 80 MHz strobe (`DQS`), whose 30th harmonic is 2400 MHz. It can't be turned off by itself, so we couldn't test that directly.
+
+## What we don't know
+
+- **Other boards.** Both of ours are the same model. We expect the same from other S3R8 boards, because the package is the same. If you measure one, please open an issue with your CSV files.
+- **Wi-Fi.** We have a single run. On channel 1 with a weak signal, almost nothing got through at 36 Mbit/s and above while PSRAM was read. Elsewhere we saw little or no loss.
 
 ## What helps
 
-- **Gate PSRAM reads around critical RX windows**, such as the milliseconds after an advertisement when `CONNECT_IND` arrives. Merely halving PSRAM bandwidth barely helps (8.2–10.7 dB loss remains at 2402 MHz).
-- **Lower PSRAM MR0 drive strength**, as implemented in [drive.cc](firmware/main/drive.cc). Validate stability on your hardware: both of our boards passed 12 MB read/write verification at half and quarter strength, but failed to boot at eighth strength (`3`).
-- **Run PSRAM at 40 MHz** if half the memory bandwidth is sufficient. In our weak-signal connection test, dropped connection attempts fell from 39–48/50 to 1–5/50.
+- **Don't read PSRAM while you wait for something important**, such as a connection request in the moment after an advertisement. Less traffic helps only partly: at half speed, 8 and 10 dB were left.
+- **Lower the PSRAM drive strength**, as in [drive.cc](firmware/main/drive.cc). Test it on your hardware: both boards read back 12 MB without errors at half and quarter strength. An eighth didn't work on board A.
+- **Run PSRAM at 40 MHz** if half the bandwidth is enough. It's the default in ESP-IDF's own menu. Only 1 to 5 of 50 connection attempts failed then, possibly just because less data moves.
 
-## Reproduce it
+## Check your board
 
-Requirements: two ESP32-S3 boards with octal PSRAM (connected via the chip's native USB-Serial/JTAG port), [ESP-IDF 6.1.1](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/), Python 3.10+, and `pyserial`. Flashing overwrites whatever is currently on both boards.
+You need two ESP32-S3 boards with octal PSRAM, connected through the chip's native USB port, [ESP-IDF 6.1.1](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/get-started/) and Python 3.10 or newer. Flashing overwrites what's on them.
 
 ```sh
 cd firmware
@@ -58,23 +58,15 @@ idf.py build
 idf.py -p PORT_A flash
 idf.py -p PORT_B flash
 cd ..
-
 pip install pyserial
 python3 desense.py --receiver PORT_A --transmitter PORT_B --out out-a
 ```
 
-A full run takes about 5 minutes and writes per-experiment CSVs and serial logs to `out-a/`. Swap `--receiver` and `--transmitter` to measure the other board, or pass `--only wires,strength` to run a subset.
+This takes about 3 minutes. Swap the ports to measure the other board.
 
-**How it works:** Both boards run the same firmware. The transmitter sends BLE Direct Test Mode (DTM) packets (1,600 packets/s, no connections or retries) while the receiver counts CRC-valid packets under each PSRAM workload. For each channel (`2402`, `2426`, `2440`, `2480` MHz), `desense.py` binary-searches TX power from `+18` to `-24` dBm to locate the 50% packet-reception threshold. If the idle baseline already reaches `-24` dBm (the TX floor), move the boards further apart.
+The transmitter sends Bluetooth LE Direct Test Mode packets, which are never retried, and the receiver counts those that arrive intact. For each workload and channel, `desense.py` searches for the TX power at which half arrive. If that's already -24 dBm with PSRAM idle, the lowest setting, move the boards further apart.
 
-## Repository layout
-
-| Path | Responsibility |
-| --- | --- |
-| [firmware/](firmware/) | ESP-IDF 6.1.1 bench firmware: BLE DTM (`radio.*`), PSRAM bus load (`traffic.*`), MR0 drive override (`drive.*`), USB console (`main.cc`) |
-| [desense.py](desense.py) | Host runner: drives both boards, binary-searches 50% RX thresholds, prints tables, writes CSVs |
-| [tests/test_desense.py](tests/test_desense.py) | Host-side unit tests (`python3 -m unittest discover -v tests`) |
-| [results/](results/) | Raw bench measurements ([2027-01-01-first.csv](results/2027-01-01-first.csv)) and analysis notes |
+All measurements and their limits are in [results](results/).
 
 ## License
 

@@ -1,17 +1,17 @@
-experiment,row,thousand_lines_per_s,mhz,needs_dbm,worse_db
-direction,nothing,0,2402,-18.3,-0.0
-direction,nothing,0,2426,-21.2,0.8
-direction,nothing,0,2440,<-24,0.0
-direction,nothing,0,2480,<-24,0.0
-direction,"PSRAM is read, cores asleep",917,2402,-9.2,9.1
-direction,"PSRAM is read, cores asleep",917,2426,-17.4,4.5
-direction,"PSRAM is read, cores asleep",917,2440,-21.4,2.6
-direction,"PSRAM is read, cores asleep",917,2480,-18.5,5.5
-direction,"PSRAM is written, cores asleep",853,2402,-15.5,2.7
-direction,"PSRAM is written, cores asleep",853,2426,-22.5,-0.6
-direction,"PSRAM is written, cores asleep",853,2440,-23.3,0.7
-direction,"PSRAM is written, cores asleep",853,2480,<-24,0.0
-direction,nothing,0,2402,-18.2,0.0
-direction,nothing,0,2426,-22.7,-0.8
-direction,nothing,0,2440,<-24,0.0
-direction,nothing,0,2480,<-24,0.0
+experiment,case,klines_per_s,mhz,threshold_dbm,desense_db
+direction,idle,0,2402,-18.1,-0.2
+direction,idle,0,2426,-23.5,-0.2
+direction,idle,0,2440,<-24,0.0
+direction,idle,0,2480,<-24,0.0
+direction,GDMA read (CPUs idle),929,2402,-8.6,9.3
+direction,GDMA read (CPUs idle),929,2426,-17.3,6.0
+direction,GDMA read (CPUs idle),929,2440,-21.6,2.4
+direction,GDMA read (CPUs idle),929,2480,-19.1,4.9
+direction,GDMA write (CPUs idle),874,2402,-15.3,2.6
+direction,GDMA write (CPUs idle),874,2426,-22.3,1.0
+direction,GDMA write (CPUs idle),874,2440,<-24,0.0
+direction,GDMA write (CPUs idle),874,2480,<-24,0.0
+direction,idle,0,2402,-17.8,0.2
+direction,idle,0,2426,-23.1,0.2
+direction,idle,0,2440,<-24,0.0
+direction,idle,0,2480,<-24,0.0

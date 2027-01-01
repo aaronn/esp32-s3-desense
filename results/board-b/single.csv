@@ -1,0 +1,41 @@
+experiment,case,klines_per_s,mhz,threshold_dbm,desense_db
+single,idle,0,2402,-18.2,-0.1
+single,idle,0,2426,-23.2,-1.2
+single,idle,0,2440,<-24,0.0
+single,idle,0,2480,<-24,0.0
+single,DQ0 only,1404,2402,-4.7,13.4
+single,DQ0 only,1404,2426,-18.2,3.7
+single,DQ0 only,1404,2440,-21.6,2.4
+single,DQ0 only,1404,2480,-21.5,2.5
+single,DQ1 only,1404,2402,-5.7,12.3
+single,DQ1 only,1404,2426,-21.6,0.3
+single,DQ1 only,1404,2440,<-24,0.0
+single,DQ1 only,1404,2480,-22.8,1.2
+single,DQ2 only,1404,2402,-5.9,12.2
+single,DQ2 only,1404,2426,-21.5,0.4
+single,DQ2 only,1404,2440,<-24,0.0
+single,DQ2 only,1404,2480,-23.5,0.5
+single,DQ3 only,1404,2402,-5.1,13.0
+single,DQ3 only,1404,2426,-19.9,2.0
+single,DQ3 only,1404,2440,-23.4,0.6
+single,DQ3 only,1404,2480,-22.2,1.8
+single,DQ4 only,1404,2402,-5.4,12.6
+single,DQ4 only,1404,2426,-22.1,-0.2
+single,DQ4 only,1404,2440,<-24,0.0
+single,DQ4 only,1404,2480,-23.1,0.9
+single,DQ5 only,1403,2402,-5.7,12.3
+single,DQ5 only,1403,2426,-21.6,0.3
+single,DQ5 only,1403,2440,<-24,0.0
+single,DQ5 only,1403,2480,-22.8,1.2
+single,DQ6 only,1404,2402,-5.6,12.5
+single,DQ6 only,1404,2426,-21.0,0.9
+single,DQ6 only,1404,2440,<-24,0.0
+single,DQ6 only,1404,2480,-22.4,1.6
+single,DQ7 only,1406,2402,-5.3,12.7
+single,DQ7 only,1406,2426,-21.5,0.4
+single,DQ7 only,1406,2440,-24.0,0.0
+single,DQ7 only,1406,2480,-22.0,2.0
+single,idle,0,2402,-17.9,0.1
+single,idle,0,2426,-20.7,1.2
+single,idle,0,2440,<-24,0.0
+single,idle,0,2480,<-24,0.0
