@@ -1,6 +1,6 @@
 # esp32-s3-desense
 
-Reading the ESP32-S3R8's in-package octal (OPI) PSRAM at 80 MHz causes 2.4 GHz RF interference that degrades Bluetooth LE receiver sensitivity. The S3R8 chip (used on N8R8 and N16R8 modules) places 8 MB of PSRAM in the same package as the SoC and radio, and ESP-IDF leaves the PSRAM's output drive strength at its maximum setting. When firmware drives continuous PSRAM reads at full speed (for example during display redraws or framebuffer transfers), switching noise from the PSRAM couples directly into the receiver.
+Reading the ESP32-S3R8's in-package octal (OPI) PSRAM at 80 MHz causes 2.4 GHz RF interference that degrades Bluetooth LE receiver sensitivity. The S3R8 chip (used on N8R8 and N16R8 modules) places 8 MB of PSRAM in the same package as the SoC and radio, and ESP-IDF leaves the PSRAM's output drive strength at its maximum setting. When firmware drives continuous PSRAM reads at full speed (for example during LVGL or RGB/SPI display redraws, audio/camera DMA, or framebuffer transfers), switching noise from the PSRAM couples directly into the receiver.
 
 On our two boards, full-speed 80 MHz PSRAM reads caused 10 to 13 dB of BLE receiver desense, which corresponds to roughly 10 to 20 times the required signal power. In a separate weak-signal connection test ([results](results/#connection-test)), 39 to 48 of 50 BLE connection attempts failed while reading PSRAM, compared to 5 or 6 with PSRAM idle.
 
@@ -41,9 +41,59 @@ At 2402 MHz (BLE advertising channel 37), reading all zeros still causes strong 
 
 ## What helps
 
-- **Pause PSRAM reads during sensitive RX windows**, such as the milliseconds after an advertisement when BLE connection requests arrive. Merely throttling traffic helps little: half-speed reads at 80 MHz still left 8 to 10 dB of desense at 2402 MHz.
-- **Lower PSRAM `MR0` drive strength**, as implemented in [drive.cc](firmware/main/drive.cc). Validate stability on your hardware: both boards passed 12 MB read-back checks with zero errors at half and quarter strength, while eighth strength failed to boot on board A.
-- **Run PSRAM at 40 MHz** (`CONFIG_SPIRAM_SPEED_40M`, ESP-IDF's `menuconfig` default) if half the memory bandwidth is enough. In our connection test, failed attempts dropped to 1 to 5 of 50, though we have not run the dB sweep at 40 MHz, and half-speed reads at 80 MHz gave a similar drop (4 of 50) at that fixed signal level.
+### Pause PSRAM reads during sensitive RX windows
+
+Slowing PSRAM reads down helps less than expected: half-speed reads at 80 MHz still left 8 to 10 dB of desense at 2402 MHz. Creating short quiet windows works better because an idle bus restores full receiver sensitivity.
+
+In practice, pause or defer PSRAM-heavy work (such as LVGL display flushes or PSRAM DMA transfers) while BLE is advertising and waiting for a connection request, or during weak-signal transfers. For small, frequently read audio or network buffers, allocate explicitly in internal SRAM (`heap_caps_malloc(size, MALLOC_CAP_INTERNAL)`) so `CONFIG_SPIRAM_USE_MALLOC` does not place them in PSRAM.
+
+### Lower PSRAM `MR0` drive strength
+
+ESP-IDF does not expose a Kconfig option for octal PSRAM drive strength, so `esp_psram_impl_octal.c` always writes `MR0[1:0] = 0` (full strength). Linking a wrapper around `esp_rom_opiflash_exec_cmd` lets you lower `MR0[1:0]` before ESP-IDF runs `mspi_timing_psram_tuning()`, keeping 80 MHz bandwidth while cutting 2402 MHz desense from 11–13 dB down to roughly 5 dB at quarter strength.
+
+```cmake
+# main/CMakeLists.txt
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_rom_opiflash_exec_cmd")
+```
+
+```cpp
+#include <esp_attr.h>
+#include <rom/opi_flash.h>
+#include <cstdint>
+
+extern "C" void __real_esp_rom_opiflash_exec_cmd(
+    int, esp_rom_spiflash_read_mode_t, uint32_t, int, uint32_t, int, int,
+    const uint8_t*, int, uint8_t*, int, uint32_t, bool);
+
+// Override PSRAM MR0[1:0] before timing calibration:
+// 0 = full (default), 1 = half, 2 = quarter, 3 = eighth.
+extern "C" IRAM_ATTR void __wrap_esp_rom_opiflash_exec_cmd(
+    int spi, esp_rom_spiflash_read_mode_t mode, uint32_t cmd, int cmd_bits,
+    uint32_t addr, int addr_bits, int dummy_bits, const uint8_t* out, int out_bits,
+    uint8_t* in, int in_bits, uint32_t select, bool erase) {
+    uint8_t patched[2];
+    if (cmd == 0xC0C0 && addr == 0 && out_bits == 16 && out != nullptr) {
+        patched[0] = (out[0] & ~0x03U) | 2;  // quarter strength
+        patched[1] = out[1];
+        out = patched;
+    }
+    __real_esp_rom_opiflash_exec_cmd(spi, mode, cmd, cmd_bits, addr, addr_bits,
+                                     dummy_bits, out, out_bits, in, in_bits, select, erase);
+}
+```
+
+See [drive.cc](firmware/main/drive.cc) for the full version with one-shot RTC recovery and a 12 MB read-back verifier. Validate on your own hardware across temperature and voltage: both of our boards passed 12 MB checks with zero errors at half (`1`) and quarter (`2`) strength, while eighth (`3`) failed to boot on board A.
+
+### Run PSRAM at 40 MHz
+
+If half the PSRAM bandwidth is enough for your display or audio workload, switch back to ESP-IDF's `menuconfig` default:
+
+```ini
+# sdkconfig.defaults
+CONFIG_SPIRAM_SPEED_40M=y
+```
+
+In our weak-signal connection test, failed attempts dropped from 39–48 to 1–5 of 50 at 40 MHz. We have not yet run the dB sweep at 40 MHz, and half-speed reads at 80 MHz gave a similar drop (4 of 50) at that fixed signal level.
 
 ## What we have not verified
 
