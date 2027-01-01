@@ -1,0 +1,17 @@
+experiment,row,thousand_lines_per_s,mhz,needs_dbm,worse_db
+direction,nothing,0,2402,-15.6,-0.2
+direction,nothing,0,2426,-21.0,0.4
+direction,nothing,0,2440,-21.5,-0.1
+direction,nothing,0,2480,<-24,0.0
+direction,"PSRAM is read, cores asleep",919,2402,-4.5,10.9
+direction,"PSRAM is read, cores asleep",919,2426,-14.6,6.8
+direction,"PSRAM is read, cores asleep",919,2440,-18.0,3.5
+direction,"PSRAM is read, cores asleep",919,2480,-21.7,2.3
+direction,"PSRAM is written, cores asleep",846,2402,-13.2,2.2
+direction,"PSRAM is written, cores asleep",846,2426,-20.2,1.3
+direction,"PSRAM is written, cores asleep",846,2440,-19.9,1.6
+direction,"PSRAM is written, cores asleep",846,2480,<-24,0.0
+direction,nothing,0,2402,-15.2,0.2
+direction,nothing,0,2426,-21.8,-0.4
+direction,nothing,0,2440,-21.4,0.1
+direction,nothing,0,2480,<-24,0.0

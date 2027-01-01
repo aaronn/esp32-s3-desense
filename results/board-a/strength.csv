@@ -1,0 +1,37 @@
+experiment,row,thousand_lines_per_s,mhz,needs_dbm,worse_db
+strength,nothing,0,2402,-13.5,1.3
+strength,nothing,0,2426,-21.0,0.1
+strength,nothing,0,2440,-21.6,-2.4
+strength,nothing,0,2480,<-24,0.0
+strength,"random data, full strength",1403,2402,-2.5,12.3
+strength,"random data, full strength",1403,2426,-15.5,5.6
+strength,"random data, full strength",1403,2440,-17.6,1.7
+strength,"random data, full strength",1403,2480,-21.7,2.3
+strength,"zeros, full strength",1414,2402,-5.5,9.3
+strength,"zeros, full strength",1414,2426,-21.1,-0.0
+strength,"zeros, full strength",1414,2440,-21.3,-2.1
+strength,"zeros, full strength",1414,2480,-21.8,2.2
+strength,nothing,0,2402,-15.2,-0.4
+strength,nothing,0,2426,-21.1,-0.0
+strength,nothing,0,2440,-19.2,0.0
+strength,nothing,0,2480,<-24,0.0
+strength,"random data, half strength",1402,2402,-7.0,7.8
+strength,"random data, half strength",1402,2426,-17.4,3.7
+strength,"random data, half strength",1402,2440,-18.2,1.0
+strength,"random data, half strength",1402,2480,<-24,0.0
+strength,"zeros, half strength",1403,2402,-10.2,4.6
+strength,"zeros, half strength",1403,2426,-21.2,-0.1
+strength,"zeros, half strength",1403,2440,-20.4,-1.2
+strength,"zeros, half strength",1403,2480,<-24,0.0
+strength,nothing,0,2402,-15.7,-0.9
+strength,nothing,0,2426,-21.1,-0.0
+strength,nothing,0,2440,-16.9,2.3
+strength,nothing,0,2480,<-24,0.0
+strength,"random data, quarter strength",1402,2402,-10.4,4.4
+strength,"random data, quarter strength",1402,2426,-19.7,1.4
+strength,"random data, quarter strength",1402,2440,-20.6,-1.4
+strength,"random data, quarter strength",1402,2480,<-24,0.0
+strength,"zeros, quarter strength",1402,2402,-14.0,0.8
+strength,"zeros, quarter strength",1402,2426,-20.0,1.1
+strength,"zeros, quarter strength",1402,2440,-17.1,2.2
+strength,"zeros, quarter strength",1402,2480,<-24,0.0
