@@ -6,7 +6,7 @@ The R8 is 8 MB of PSRAM in the same package as the radio. Reading it makes elect
 
 We found it because our own device missed connection requests, but only while it was busy and the signal was weak. A bare board that does nothing but read PSRAM fails the same way: 39 to 48 of 50 connection attempts failed at full speed, compared to 5 or 6 with PSRAM idle.
 
-If your ESP32-S3 drops out under load, this may be your problem too. Such reports often end without a cause. [This S3R8 board](https://github.com/esphome/issues/issues/6456), for example, had Wi-Fi that got worse at about 5 meters. We found none that considers the PSRAM. With a second board and two USB cables, you can check yours.
+If your ESP32-S3 drops Bluetooth under load, this may be your problem too. The usual suspects are the software, the antenna and the power supply. We found no report that considers the PSRAM. With a second board and two USB cables, you can check yours.
 
 ## Evidence
 
