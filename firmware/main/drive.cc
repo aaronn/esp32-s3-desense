@@ -10,48 +10,45 @@
 #include <rom/opi_flash.h>
 
 #include <cstdint>
-#include <cstdlib>
 
-#include "answer.h"
+#include "util.h"
 
 namespace {
 
-// Outlasts a restart. It is used once, so a strength that can't work is gone after the crash it
-// causes.
-struct Wish {
+// Persists a requested drive strength across a single software reset. Cleared
+// immediately when applied so an unstable setting (such as 1/8 strength) drops
+// back to ESP-IDF's default after the resulting boot failure.
+struct PendingDrive {
     uint32_t magic;
     int strength;
 };
-constexpr uint32_t kMagic = 0x57155E5D;
-RTC_NOINIT_ATTR Wish wish;
-DRAM_ATTR int in_force = -1;
 
-uint32_t Next(uint32_t x) {
-    x ^= x << 13;
-    x ^= x >> 17;
-    return x ^ (x << 5);
-}
+constexpr uint32_t kPendingMagic = 0x57155E5D;
+RTC_NOINIT_ATTR PendingDrive pending_drive;
+DRAM_ATTR int active_drive = -1;
 
 }  // namespace
 
-// ESP-IDF has no setting for the strength: esp_psram_impl_octal.c always writes 0, the strongest, to
-// the lowest two bits of the PSRAM's mode register 0. Every write to that register passes here,
-// before ESP-IDF tunes the timing, so the tuning happens at the strength that is wished for.
+// ESP-IDF exposes no Kconfig option for octal PSRAM drive strength:
+// esp_psram_impl_octal.c hardcodes MR0[1:0] = 0 (full strength) right before
+// mspi_timing_psram_tuning(). Wrapping esp_rom_opiflash_exec_cmd via
+// -Wl,--wrap lets us substitute MR0[1:0] before timing calibration runs.
 extern "C" void __real_esp_rom_opiflash_exec_cmd(int, esp_rom_spiflash_read_mode_t, uint32_t, int,
                                                  uint32_t, int, int, const uint8_t*, int, uint8_t*,
                                                  int, uint32_t, bool);
+
 extern "C" IRAM_ATTR void __wrap_esp_rom_opiflash_exec_cmd(
     int spi, esp_rom_spiflash_read_mode_t mode, uint32_t command, int command_bits,
     uint32_t address, int address_bits, int dummy_bits, const uint8_t* out, int out_bits,
     uint8_t* in, int in_bits, uint32_t select, bool erase) {
-    constexpr uint32_t kWriteRegister = 0xC0C0;
-    uint8_t changed[2];
-    if (command == kWriteRegister && address == 0 && out_bits == 16) {
-        in_force = wish.magic == kMagic ? wish.strength & 3 : 0;
-        wish.magic = 0;
-        changed[0] = (out[0] & ~3) | in_force;
-        changed[1] = out[1];
-        out = changed;
+    constexpr uint32_t kOpiRegWrite = 0xC0C0;
+    uint8_t patched[2];
+    if (command == kOpiRegWrite && address == 0 && out_bits == 16 && out != nullptr) {
+        active_drive = pending_drive.magic == kPendingMagic ? (pending_drive.strength & 3) : 0;
+        pending_drive.magic = 0;
+        patched[0] = (out[0] & ~0x03U) | static_cast<uint8_t>(active_drive);
+        patched[1] = out[1];
+        out = patched;
     }
     __real_esp_rom_opiflash_exec_cmd(spi, mode, command, command_bits, address, address_bits,
                                      dummy_bits, out, out_bits, in, in_bits, select, erase);
@@ -60,43 +57,55 @@ extern "C" IRAM_ATTR void __wrap_esp_rom_opiflash_exec_cmd(
 namespace drive {
 
 int Command(int argc, char** argv) {
-    if (argc > 1) {
-        wish = {.magic = kMagic, .strength = atoi(argv[1]) & 3};
-        OK("drive restarts");
-        vTaskDelay(pdMS_TO_TICKS(100));
-        esp_restart();
+    if (argc == 1) {
+        OK("drive %d", active_drive);
+        return 0;
     }
-    OK("drive %d", in_force);
-    return 0;
+    int strength = 0;
+    if (argc != 2 || !ParseInt(argv[1], 0, 3, &strength)) {
+        FAIL("drive [0..3]");
+        return 0;
+    }
+    pending_drive = {.magic = kPendingMagic, .strength = strength};
+    OK("drive rebooting");
+    // Give USB-Serial/JTAG time to flush the OK line before resetting.
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_restart();
 }
 
 int Check(int, char**) {
-    constexpr size_t kSize = 1 << 20, kWords = kSize / sizeof(uint32_t);
+    constexpr size_t kBufferBytes = 1 << 20;
+    constexpr size_t kWords = kBufferBytes / sizeof(uint32_t);
     constexpr int kRounds = 12;
-    auto* words = static_cast<uint32_t*>(heap_caps_aligned_alloc(64, kSize, MALLOC_CAP_SPIRAM));
+
+    auto* words =
+        static_cast<uint32_t*>(heap_caps_aligned_alloc(64, kBufferBytes, MALLOC_CAP_SPIRAM));
     if (words == nullptr) {
-        FAIL("check has no memory");
+        FAIL("check: out of PSRAM");
         return 0;
     }
+
     int wrong = 0;
     for (int round = 0; round < kRounds; round++) {
-        const uint32_t seed = esp_random() | 1;
+        const uint32_t seed = esp_random() | 1U;
         uint32_t x = seed;
         for (size_t i = 0; i < kWords; i++) {
-            words[i] = x = Next(x);
+            x = Xorshift32(x);
+            words[i] = x;
         }
-        // Out of the cache, or it would be the cache that is checked.
-        esp_cache_msync(words, kSize,
+        // Write back and invalidate so reads actually cross the PSRAM bus.
+        esp_cache_msync(words, kBufferBytes,
                         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
         x = seed;
         for (size_t i = 0; i < kWords; i++) {
-            x = Next(x);
-            wrong += words[i] != x;
+            x = Xorshift32(x);
+            wrong += (words[i] != x);
         }
         vTaskDelay(1);
     }
+
     heap_caps_free(words);
-    OK("check wrong=%d of=%d", wrong, static_cast<int>(kRounds * kWords));
+    OK("check wrong=%d total=%d", wrong, static_cast<int>(kRounds * kWords));
     return 0;
 }
 

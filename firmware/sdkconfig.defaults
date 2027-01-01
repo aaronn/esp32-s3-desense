@@ -2,12 +2,12 @@ CONFIG_IDF_TARGET="esp32s3"
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
-# The chip under test: PSRAM with 8 data wires at 80 MHz, double data rate.
+# Octal DDR PSRAM at 80 MHz (ESP32-S3R8 in-package PSRAM configuration).
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 
-# A miss fetches one line of 64 bytes, and the caches are as large as they get.
+# 64-byte data cache lines and full 32 KB caches.
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
 CONFIG_ESP32S3_DATA_CACHE_32KB=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
@@ -17,7 +17,7 @@ CONFIG_FREERTOS_HZ=1000
 
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# Only the receiver and transmitter tests are used. Nothing is ever written to NVS.
+# BLE Direct Test Mode only; avoid writing calibration or bonding data to NVS.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1

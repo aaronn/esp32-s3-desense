@@ -1,16 +1,18 @@
 #pragma once
 
-// Traffic between the processor and the PSRAM, with control over its direction, its amount and which
-// of the eight data wires (DQ0 to DQ7) change.
+// Generates controlled octal PSRAM bus traffic with selectable transfer
+// direction, throughput, and active data lines (DQ0-DQ7).
 namespace traffic {
 
-// traffic <how> <content> [thousand lines a second, both cores together; 0: as fast as it goes]
-//   how      read       both cores read one word of a line of 64 bytes picked at random, so the cache
-//                       fetches that line and nothing else happens
-//            dma-read   the copy engine reads, both cores sleep
-//            dma-write  the copy engine writes, both cores sleep
-//   content  see kContents in traffic.cc
-// traffic off           ends it and says how many lines a second went over the wires
+// traffic <mode> <pattern> [klines_per_s]
+//   mode:
+//     read       Both cores issue random 64-byte cache-line reads from PSRAM.
+//     dma-read   GDMA copies PSRAM -> internal SRAM while both cores sleep.
+//     dma-write  GDMA copies internal SRAM -> PSRAM while both cores sleep.
+//   pattern:     Selects which DQ0-DQ7 lines toggle (see kPatterns in traffic.cc).
+//   klines_per_s Total thousand 64-byte lines/s across cores (0 = unthrottled).
+//
+// traffic off    Stops active traffic and reports achieved klines_s.
 int Command(int argc, char** argv);
 
 }  // namespace traffic

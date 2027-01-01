@@ -1,37 +1,36 @@
 # Results
 
-Two identical boards with an ESP32-S3R8 and a flash chip outside the package, ESP-IDF 6.1.1, January 1, 2027.
+Measurements from two identical boards using an ESP32-S3R8 (in-package 8 MB octal DDR PSRAM at 80 MHz) with external QSPI flash, built with ESP-IDF 6.1.1 on January 1, 2027.
 
-- `board-a/` and `board-b/` hold the run that the main README quotes, as `desense.py` saved it. `needs_dbm` is the sender's strength
-  at which half of the packets arrive, `worse_db` the difference to an idle PSRAM. `<-24` is beyond the scale, so a loss counted from
-  there is "at least".
-- `first-run.csv` was measured earlier the same day with the workbench version of the program, and has more rows. The two runs
-  agree within about 2 dB on what the main README says.
-- The counts of lost connection requests and the 40 MHz result come from that workbench version too. `desense.py` doesn't measure them.
+## Data format
 
-These runs stepped through the sender's strengths one by one. `desense.py` now halves the scale, which is faster. Only
-`board-a/single.csv` was measured that way.
+`2027-01-01-first.csv` was captured with the earlier workbench version of the script, which swept TX power linearly across the same four channels (`2402`, `2426`, `2440`, `2480` MHz) instead of binary-searching:
 
-## What else they show
+- `needs_<mhz>`: TX power (dBm) at which 50% of DTM packets arrived. `-24.0` is the TX power floor, so any desense computed against a `-24.0` idle baseline is a lower bound ("at least").
+- `worse_<mhz>`: desense in dB relative to the idle baseline (`needs` minus idle `needs`).
+- `thousand_lines_per_s`: achieved PSRAM throughput in thousand 64-byte cache lines per second (where recorded).
 
-- **2402 MHz is loud even with zeros**, 9 to 13 dB. No data wire switches then, but the strobe (DQS) does: it runs at 80 MHz, and 30
-  times 80 is 2400. That it's the strobe is concluded, because nothing else is left. It can't be switched off by itself. This is why
-  the main README compares the wires at 2426 MHz.
-- **With random data** at 2426 MHz, the four wires inside the package cost 0.7 to 4.5 dB and the four that cross the board 2.7 to 6.4.
-- **Another PSRAM frequency** probably won't save 2402 MHz: they all divide 480 MHz, and five times 480 is 2400.
+Current runs of `desense.py` write one row per `(case, mhz)` in long format with columns `experiment,case,klines_per_s,mhz,threshold_dbm,desense_db`.
 
-## What we can't explain
+## Measurement notes
 
-On board B, 2480 MHz sometimes got 27 to 32 dB worse, in both runs and only while the PSRAM was read. The same rows gave about 6 dB at
-other times. It never happened on board A with the same data. Don't rely on a single number at 2480 MHz.
+- `strength` ran on Board A only; all rows are single measurements.
+- Board B showed 27–32 dB at 2480 MHz on several rows in `wires`, marked `2480 did not repeat`: re-running the same cases in `wires again` gave 5.9 dB.
+- `every wire flips at every half clock` (alternating `0x00`/`0xFF` at 80 MHz DDR) intentionally places a strong tone directly on 2480 MHz (31 × 80 MHz), producing the 36.7–37.9 dB spike on both boards.
+- One `2440` MHz row on Board A (`all 8, half against half`) spiked to 21.6 dB and is marked as likely external 2.4 GHz interference.
 
-(The row "every wire flips at every half clock" in `first-run.csv` is something else: that pattern puts a tone exactly on 2480 MHz, on
-both boards.)
+## Additional findings
 
-## Who else has seen this
+- **2402 MHz is loud even on all-zeros reads** (8.7–11.7 dB). No `DQ` line toggles on all zeros, leaving the 80 MHz `DQS` strobe as the only switching signal on the bus—its 30th harmonic lands at 2400 MHz. Because `DQS` cannot be disabled independently, [README.md](../README.md) compares individual wire groups at 2426 MHz.
+- **Random data at 2426 MHz:** `DQ4–DQ7` (in-package only) cost 0.7–4.5 dB across runs, and `DQ0–DQ3` (shared with external flash) cost 2.7–6.4 dB.
+- **Throttling bandwidth barely helps:** Running at half speed (~688 klines/s) still caused 8.2 dB desense on Board A and 10.7 dB on Board B at 2402 MHz.
+- **Changing PSRAM clock divider does not escape 2400 MHz:** ESP32-S3 PSRAM clock options divide 480 MHz, and 5 × 480 MHz = 2400 MHz, so every divider puts a harmonic on 2400 MHz (though lower frequencies like 40 MHz reduce harmonic amplitude).
 
-We found no report of it for the ESP32-S3. For memory buses in general it's well known:
-[IEEE EMC 2018](https://mst.elsevierpure.com/en/publications/desense-prediction-and-mitigation-from-ddr-noise-source/),
-[Intel's Linux driver](https://docs.kernel.org/driver-api/thermal/intel_dptf.html) that moves the memory's rate away from Wi-Fi, and
-[a patent](https://patents.google.com/patent/US9054908B2/en) on gaps between memory bursts. A camera's clock pin does something similar
-to Wi-Fi on this chip: [esp32-camera #869](https://github.com/espressif/esp32-camera/issues/869).
+## Related work
+
+We found no prior report of this effect for the ESP32-S3, though memory-bus radio desense is well documented on other platforms:
+
+- [Desense prediction and mitigation from DDR noise source (IEEE EMC 2018)](https://mst.elsevierpure.com/en/publications/desense-prediction-and-mitigation-from-ddr-noise-source/)
+- [Intel DPTF / RFIM Linux driver](https://docs.kernel.org/driver-api/thermal/intel_dptf.html) (shifts memory clock away from Wi-Fi bands)
+- [US9054908B2](https://patents.google.com/patent/US9054908B2/en) (inserting quiet gaps between memory bursts)
+- [espressif/esp32-camera#869](https://github.com/espressif/esp32-camera/issues/869) (a similar clock-harmonic desense issue affecting Wi-Fi on ESP32-S3)

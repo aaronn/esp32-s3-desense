@@ -11,30 +11,37 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 
-#include "answer.h"
+#include "util.h"
 
 namespace traffic {
 namespace {
 
-constexpr size_t kSize = 1 << 20, kLine = 64, kLines = kSize / kLine;
-constexpr int kCoreKhz = 240000;
+// 1 MB per worker is >> the 32 KB data cache, so random line reads almost
+// always miss and trigger a real 64-byte PSRAM burst.
+constexpr size_t kBufferBytes = 1 << 20;
+constexpr size_t kCacheLineBytes = 64;
+constexpr size_t kCacheLines = kBufferBytes / kCacheLineBytes;
+constexpr int kCpuFreqKhz = 240000;
 
-// Each byte goes over the eight wires at once, one byte every half clock. So a wire whose bit is
-// always 0 stays still, and the content alone decides which wires change.
-struct Content {
+// On an octal DDR bus, each byte transfers across DQ0-DQ7 simultaneously on a
+// clock edge. Keeping a bit position at 0 holds that wire static, so buffer
+// content directly controls which DQ lines switch and whether they switch in
+// phase (common-mode) or opposed (differential).
+struct Pattern {
     const char* name;
-    uint32_t wires;     // These change, the others stay at 0.
-    bool together;      // All of them follow one random bit,
-    uint32_t opposite;  // except these, which do the opposite. Else each has its own random bits.
+    uint32_t mask;      // Active DQ bits per byte (replicated across 4 bytes).
+    bool in_phase;      // True: all active bits follow one random bit per byte.
+    uint32_t invert;    // Bits inverted relative to the shared bit when in_phase.
 };
-constexpr Content kContents[] = {
+
+constexpr Pattern kPatterns[] = {
     {"random", 0xFFFFFFFF, false, 0},
-    {"zeros", 0, false, 0},
+    {"zeros", 0x00000000, false, 0},
     {"dq0-3", 0x0F0F0F0F, false, 0},
     {"dq4-7", 0xF0F0F0F0, false, 0},
     {"together", 0xFFFFFFFF, true, 0},
@@ -53,193 +60,258 @@ constexpr Content kContents[] = {
     {"dq7", 0x80808080, false, 0},
 };
 
-enum class How { kRead, kDmaRead, kDmaWrite };
-constexpr const char* kHows[] = {"read", "dma-read", "dma-write"};
+enum class Mode { kCpuRead, kDmaRead, kDmaWrite };
+constexpr const char* kModes[] = {"read", "dma-read", "dma-write"};
 
-How how;
-const Content* content;
-int rate_per_core;
-int64_t began;
-std::atomic<bool> go_on = false;
-std::atomic<int> working = 0, ready = 0, broken = 0;
-std::atomic<uint64_t> lines = 0;
+Mode active_mode = Mode::kCpuRead;
+const Pattern* active_pattern = nullptr;
+int rate_per_core = 0;  // Target thousand lines/s per core (0 = unthrottled).
+int64_t start_us = 0;
 
-IRAM_ATTR uint32_t Next(uint32_t x) {
-    x ^= x << 13;
-    x ^= x >> 17;
-    return x ^ (x << 5);
-}
+std::atomic<bool> running = false;
+std::atomic<bool> release_workers = false;
+std::atomic<int> active_tasks = 0;
+std::atomic<int> ready_tasks = 0;
+std::atomic<int> failed_tasks = 0;
+std::atomic<uint64_t> lines_transferred = 0;
 
-void Fill(uint8_t* memory, size_t bytes) {
-    auto* words = reinterpret_cast<uint32_t*>(memory);
-    uint32_t x = esp_random() | 1;
+void FillBuffer(uint8_t* buffer, size_t bytes, const Pattern& pattern) {
+    auto* words = reinterpret_cast<uint32_t*>(buffer);
+    uint32_t x = esp_random() | 1U;
     for (size_t i = 0; i < bytes / sizeof(uint32_t); i++) {
-        x = Next(x);
+        x = Xorshift32(x);
         const uint32_t bits =
-            content->together ? ((x & 0x01010101) * 0xFF) ^ content->opposite : x;
-        words[i] = bits & content->wires;
+            pattern.in_phase ? ((x & 0x01010101U) * 0xFFU) ^ pattern.invert : x;
+        words[i] = bits & pattern.mask;
     }
 }
 
-// The next line is worked out in the core's registers, so that only the one word that is read uses
-// the cache, and the line it needs is the only traffic.
-IRAM_ATTR uint32_t ReadLines(const uint8_t* outside, uint32_t x, int count, uint32_t cycles) {
-    uint32_t due = esp_cpu_get_cycle_count();
+// Computes each target address in registers so only the single volatile load
+// touches the data cache and triggers a PSRAM fetch.
+IRAM_ATTR uint32_t ReadCacheLines(const uint8_t* psram_buf, uint32_t x, int count,
+                                  uint32_t cycles_per_line) {
+    uint32_t deadline = esp_cpu_get_cycle_count();
     for (int i = 0; i < count; i++) {
-        x = Next(x);
-        *reinterpret_cast<const volatile uint32_t*>(outside + x % kLines * kLine);
-        if (cycles != 0) {
-            due += cycles;
-            while (static_cast<int32_t>(due - esp_cpu_get_cycle_count()) > 0) {
+        x = Xorshift32(x);
+        const uint8_t* addr = psram_buf + (x % kCacheLines) * kCacheLineBytes;
+        *reinterpret_cast<const volatile uint32_t*>(addr);
+        if (cycles_per_line != 0) {
+            deadline += cycles_per_line;
+            while (static_cast<int32_t>(deadline - esp_cpu_get_cycle_count()) > 0) {
             }
         }
     }
     return x;
 }
 
-// The idle task must run now and then, or the watchdog ends the measurement.
-void RestNowAndThen(int64_t* rested) {
-    if (esp_timer_get_time() - *rested > 50 * 1000) {
+// Yields briefly every 50 ms so FreeRTOS idle tasks feed the task watchdog.
+void YieldForWatchdog(int64_t* last_yield_us) {
+    if (esp_timer_get_time() - *last_yield_us > 50 * 1000) {
         vTaskDelay(1);
-        *rested = esp_timer_get_time();
+        *last_yield_us = esp_timer_get_time();
     }
 }
 
-void Cores(const uint8_t* outside) {
-    constexpr int kAtOnce = 64;
-    const uint32_t cycles = rate_per_core > 0 ? kCoreKhz / rate_per_core : 0;
-    uint32_t x = esp_random() | 1;
-    int64_t rested = esp_timer_get_time();
-    while (go_on) {
-        x = ReadLines(outside, x, kAtOnce, cycles);
-        lines += kAtOnce;
-        RestNowAndThen(&rested);
+void RunCpuReads(const uint8_t* psram_buf) {
+    constexpr int kBatch = 64;
+    // 240,000 kcycles/s divided by klines/s yields cycles per cache line.
+    const uint32_t cycles_per_line =
+        rate_per_core > 0 ? static_cast<uint32_t>(kCpuFreqKhz / rate_per_core) : 0;
+    uint32_t x = esp_random() | 1U;
+    int64_t last_yield_us = esp_timer_get_time();
+
+    while (running.load(std::memory_order_relaxed)) {
+        x = ReadCacheLines(psram_buf, x, kBatch, cycles_per_line);
+        lines_transferred.fetch_add(kBatch, std::memory_order_relaxed);
+        YieldForWatchdog(&last_yield_us);
     }
 }
 
-IRAM_ATTR bool OnCopied(async_memcpy_handle_t, async_memcpy_event_t*, void* done) {
+IRAM_ATTR bool OnDmaDone(async_memcpy_handle_t, async_memcpy_event_t*, void* sem) {
     BaseType_t woken = pdFALSE;
-    xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(done), &woken);
+    xSemaphoreGiveFromISR(static_cast<SemaphoreHandle_t>(sem), &woken);
     return woken == pdTRUE;
 }
 
-// Two copies are always under way, so the engine never waits for a core.
-bool Engine(uint8_t* outside) {
-    constexpr size_t kPiece = 4096;
-    auto* inside = static_cast<uint8_t*>(
-        heap_caps_aligned_alloc(kLine, 2 * kPiece, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+// Keeps two 4 KB GDMA transfers queued back-to-back so the bus stays saturated
+// while both CPU cores remain mostly idle.
+bool RunDmaLoop(uint8_t* psram_buf) {
+    constexpr size_t kChunkBytes = 4096;
+    auto* sram_buf = static_cast<uint8_t*>(
+        heap_caps_aligned_alloc(kCacheLineBytes, 2 * kChunkBytes,
+                                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     SemaphoreHandle_t done = xSemaphoreCreateCounting(2, 0);
     async_memcpy_config_t config = ASYNC_MEMCPY_DEFAULT_CONFIG();
-    config.dma_burst_size = kLine;
-    async_memcpy_handle_t engine = nullptr;
-    bool good = inside != nullptr && done != nullptr &&
-                esp_async_memcpy_install_gdma_ahb(&config, &engine) == ESP_OK;
-    if (good) {
-        Fill(inside, 2 * kPiece);
-        int under_way = 0, side = 0;
-        size_t at = 0;
-        int64_t rested = esp_timer_get_time();
-        while (go_on && good) {
-            uint8_t* here = inside + side * kPiece;
-            uint8_t* there = outside + at;
-            side ^= 1;
-            at = (at + kPiece) % kSize;
-            const bool in = how == How::kDmaRead;
-            good = esp_async_memcpy(engine, in ? here : there, in ? there : here, kPiece, OnCopied,
-                                    done) == ESP_OK;
-            under_way += good;
-            if (under_way == 2) {
-                xSemaphoreTake(done, portMAX_DELAY);
-                under_way--;
+    config.dma_burst_size = kCacheLineBytes;
+    async_memcpy_handle_t dma = nullptr;
+
+    bool ok = sram_buf != nullptr && done != nullptr &&
+              esp_async_memcpy_install_gdma_ahb(&config, &dma) == ESP_OK;
+    if (ok) {
+        FillBuffer(sram_buf, 2 * kChunkBytes, *active_pattern);
+        int in_flight = 0;
+        int slot = 0;
+        size_t offset = 0;
+        int64_t last_yield_us = esp_timer_get_time();
+        const bool is_read = active_mode == Mode::kDmaRead;
+
+        while (running.load(std::memory_order_relaxed) && ok) {
+            uint8_t* local = sram_buf + slot * kChunkBytes;
+            uint8_t* remote = psram_buf + offset;
+            slot ^= 1;
+            offset = (offset + kChunkBytes) % kBufferBytes;
+
+            ok = esp_async_memcpy(dma, is_read ? local : remote, is_read ? remote : local,
+                                  kChunkBytes, OnDmaDone, done) == ESP_OK;
+            if (ok) {
+                in_flight++;
+                lines_transferred.fetch_add(kChunkBytes / kCacheLineBytes,
+                                            std::memory_order_relaxed);
+                if (in_flight == 2) {
+                    xSemaphoreTake(done, portMAX_DELAY);
+                    in_flight--;
+                }
             }
-            lines += kPiece / kLine;
-            RestNowAndThen(&rested);
+            YieldForWatchdog(&last_yield_us);
         }
-        while (under_way-- > 0) {
+
+        while (in_flight-- > 0) {
             xSemaphoreTake(done, portMAX_DELAY);
         }
-        esp_async_memcpy_uninstall(engine);
+        esp_async_memcpy_uninstall(dma);
     }
+
     if (done != nullptr) {
         vSemaphoreDelete(done);
     }
-    heap_caps_free(inside);
-    return good;
+    heap_caps_free(sram_buf);
+    return ok;
 }
 
-void Work(void*) {
-    auto* outside =
-        static_cast<uint8_t*>(heap_caps_aligned_alloc(kLine, kSize, MALLOC_CAP_SPIRAM));
-    if (outside != nullptr) {
-        Fill(outside, kSize);
-        esp_cache_msync(outside, kSize,
+void WorkerTask(void*) {
+    auto* psram_buf =
+        static_cast<uint8_t*>(heap_caps_aligned_alloc(kCacheLineBytes, kBufferBytes,
+                                                      MALLOC_CAP_SPIRAM));
+    if (psram_buf != nullptr) {
+        FillBuffer(psram_buf, kBufferBytes, *active_pattern);
+        esp_cache_msync(psram_buf, kBufferBytes,
                         ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
     }
-    ready++;
-    while (outside != nullptr && ready < working && go_on) {
+
+    ready_tasks++;
+    while (!release_workers.load(std::memory_order_acquire) &&
+           running.load(std::memory_order_relaxed)) {
         vTaskDelay(1);
     }
-    if (outside == nullptr) {
-        broken++;
-    } else if (how == How::kRead) {
-        Cores(outside);
-    } else if (!Engine(outside)) {
-        broken++;
+
+    if (psram_buf == nullptr) {
+        failed_tasks++;
+    } else if (active_mode == Mode::kCpuRead) {
+        RunCpuReads(psram_buf);
+    } else if (!RunDmaLoop(psram_buf)) {
+        failed_tasks++;
     }
-    heap_caps_free(outside);
-    working--;
+
+    heap_caps_free(psram_buf);
+    active_tasks--;
     vTaskDelete(nullptr);
 }
 
-int End() {
-    go_on = false;
-    while (working > 0) {
+int StopWorkers() {
+    running = false;
+    while (active_tasks > 0) {
         vTaskDelay(1);
     }
-    const double ms = (esp_timer_get_time() - began) / 1e3;
-    return began == 0 ? 0 : static_cast<int>(lines / ms);
+    if (start_us == 0) {
+        return 0;
+    }
+    const double elapsed_ms = (esp_timer_get_time() - start_us) / 1e3;
+    return elapsed_ms > 0.0 ? static_cast<int>(lines_transferred.load() / elapsed_ms) : 0;
+}
+
+const Pattern* FindPattern(const char* name) {
+    for (const Pattern& pattern : kPatterns) {
+        if (strcmp(name, pattern.name) == 0) {
+            return &pattern;
+        }
+    }
+    return nullptr;
+}
+
+int FindMode(const char* name) {
+    for (int i = 0; i < 3; i++) {
+        if (strcmp(name, kModes[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 }  // namespace
 
 int Command(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "off") == 0) {
-        const int rate = End();
-        if (broken > 0) {
-            FAIL("traffic broke down");
+        const int rate = StopWorkers();
+        start_us = 0;
+        if (failed_tasks > 0) {
+            FAIL("traffic: worker failed");
         } else {
-            OK("traffic off, thousand lines a second=%d", rate);
+            OK("traffic off klines_s=%d", rate);
         }
-        began = 0;
         return 0;
     }
-    int chosen = -1;
-    content = nullptr;
-    for (int i = 0; argc > 2 && i < 3; i++) {
-        chosen = strcmp(argv[1], kHows[i]) == 0 ? i : chosen;
-    }
-    for (const Content& each : kContents) {
-        content = argc > 2 && strcmp(argv[2], each.name) == 0 ? &each : content;
-    }
-    if (chosen < 0 || content == nullptr || working > 0) {
-        FAIL("traffic <read|dma-read|dma-write> <content> [thousand lines a second], or traffic off");
+
+    if (active_tasks > 0) {
+        FAIL("traffic: already running");
         return 0;
     }
-    how = static_cast<How>(chosen);
-    const int cores = how == How::kRead ? 2 : 1;
-    rate_per_core = argc > 3 ? atoi(argv[3]) / cores : 0;
-    broken = ready = 0;
-    lines = 0;
-    go_on = true;
-    working = cores;
-    for (int core = 0; core < cores; core++) {
-        xTaskCreatePinnedToCore(Work, "traffic", 4096, nullptr, 1, nullptr, core);
+
+    const int mode_index = argc >= 3 ? FindMode(argv[1]) : -1;
+    const Pattern* pattern = argc >= 3 ? FindPattern(argv[2]) : nullptr;
+    int total_rate = 0;
+    const bool rate_ok = argc == 3 || (argc == 4 && ParseInt(argv[3], 0, kCpuFreqKhz, &total_rate));
+    if (mode_index < 0 || pattern == nullptr || !rate_ok) {
+        FAIL("traffic <read|dma-read|dma-write> <pattern> [klines_per_s], or traffic off");
+        return 0;
     }
-    while (ready < cores) {
+
+    active_mode = static_cast<Mode>(mode_index);
+    active_pattern = pattern;
+    const int num_cores = active_mode == Mode::kCpuRead ? 2 : 1;
+    rate_per_core = total_rate > 0 ? std::max(1, total_rate / num_cores) : 0;
+
+    failed_tasks = 0;
+    ready_tasks = 0;
+    lines_transferred = 0;
+    release_workers = false;
+    running = true;
+    active_tasks = 0;
+
+    int spawned = 0;
+    for (int core = 0; core < num_cores; core++) {
+        active_tasks++;
+        if (xTaskCreatePinnedToCore(WorkerTask, "traffic", 4096, nullptr, 1, nullptr, core) ==
+            pdPASS) {
+            spawned++;
+        } else {
+            active_tasks--;
+            failed_tasks++;
+        }
+    }
+
+    if (spawned < num_cores) {
+        StopWorkers();
+        FAIL("traffic: failed to spawn worker tasks");
+        return 0;
+    }
+
+    while (ready_tasks < num_cores) {
         vTaskDelay(1);
     }
-    began = esp_timer_get_time();
-    OK("traffic %s %s", kHows[chosen], content->name);
+    start_us = esp_timer_get_time();
+    release_workers.store(true, std::memory_order_release);
+
+    OK("traffic %s %s", kModes[mode_index], pattern->name);
     return 0;
 }
 
