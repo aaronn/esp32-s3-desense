@@ -1,6 +1,8 @@
 # Results
 
-Two identical boards with an ESP32-S3R8 and external flash, PSRAM at 80 MHz, ESP-IDF 6.1.1, January 1, 2027. Every row is a single measurement.
+Raw bench data behind [the main README](../README.md), showing how 80 MHz octal PSRAM reads degrade BLE receiver sensitivity by 10 to 13 dB on the ESP32-S3R8.
+
+Measured on two identical boards with an ESP32-S3R8 and external flash, PSRAM at 80 MHz, ESP-IDF 6.1.1, January 1, 2027. Every row is a single measurement.
 
 | Files | What they are |
 | --- | --- |
