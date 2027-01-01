@@ -1,10 +1,10 @@
 # esp32-s3-desense
 
-Reading the ESP32-S3R8's in-package octal (OPI) PSRAM at 80 MHz causes 2.4 GHz RF interference that degrades Bluetooth LE receiver sensitivity. The S3R8 chip (used on N8R8 and N16R8 modules) places 8 MB of PSRAM in the same package as the SoC and radio, and ESP-IDF leaves the PSRAM's output drive strength at its maximum setting. When firmware reads PSRAM heavily (for example during LVGL or RGB/SPI display redraws, audio/camera DMA, or framebuffer transfers), switching noise from the PSRAM couples directly into the receiver.
+Reading the ESP32-S3R8's in-package octal (OPI) PSRAM at 80 MHz causes 2.4 GHz RF interference that degrades Bluetooth LE receiver sensitivity. The S3R8 chip (used on N8R8 and N16R8 modules) places 8 MB of PSRAM in the same package as the SoC and radio, and ESP-IDF leaves the PSRAM's output drive strength at its maximum setting. When firmware reads PSRAM heavily (for example during LVGL or RGB/SPI display redraws and framebuffer transfers), switching noise from the PSRAM couples directly into the receiver.
 
-On our two boards, full-speed 80 MHz PSRAM reads caused 10 to 13 dB of BLE receiver desense at 2402 MHz (BLE advertising channel 37), roughly 10 to 20 times the required signal power, and 2 to 7 dB on the other channels tested. In a separate weak-signal connection test ([results](results/#connection-test)), 39 to 48 of 50 BLE connection attempts failed during full-speed reads, compared to 4 at half speed and 5 or 6 with PSRAM idle.
+On our two boards, full-speed 80 MHz PSRAM reads caused 10 to 13 dB of BLE receiver desense at 2402 MHz (BLE advertising channel 37), roughly 10 to 20 times the required signal power, and 2 to 7 dB on the other three channels tested. In a separate weak-signal connection test ([results](results/#connection-test)), 39 to 48 of 50 BLE connection attempts failed during full-speed data reads, compared to 4 at half speed and 5 or 6 with PSRAM idle.
 
-We ran into this while debugging poor Bluetooth range and missed connection requests that worked on the bench but failed across the room under load (the few existing connections we tested held). Troubleshooting for ESP32-S3 Bluetooth or Wi-Fi packet loss usually focuses on firmware, antennas, or power supplies, while 80 MHz OPI PSRAM (`CONFIG_SPIRAM_SPEED_80M`, the speed used by Arduino builds and many display projects) is rarely suspected. This repository reproduces and isolates the problem using two boards and two USB cables.
+We ran into this while debugging a device that missed Bluetooth connection requests when the signal was weak and the firmware was under load (the few existing connections we tested held). Troubleshooting for ESP32-S3 Bluetooth or Wi-Fi packet loss usually focuses on firmware, antennas, or power supplies, while 80 MHz OPI PSRAM (`CONFIG_SPIRAM_SPEED_80M`, the speed used by Arduino builds and many display projects) is rarely suspected. This repository reproduces and isolates the problem using two boards and two USB cables.
 
 ## Method
 
@@ -45,7 +45,7 @@ At 2402 MHz (BLE advertising channel 37), reading all zeros still causes strong 
 
 Reducing traffic helps only partly: half-speed reads at 80 MHz still left 8 to 10 dB of desense at 2402 MHz (and 4 to 8 dB remained even at ~80 klines/s). Creating short quiet windows works better because an idle bus restores full receiver sensitivity.
 
-In practice, pause or defer PSRAM-heavy work (such as LVGL display flushes or PSRAM DMA transfers) while BLE is advertising and waiting for a connection request. For small, frequently read audio or network buffers, allocate explicitly in internal SRAM (`heap_caps_malloc(size, MALLOC_CAP_INTERNAL)`) so `CONFIG_SPIRAM_USE_MALLOC` does not place them in PSRAM.
+In practice, pause or defer PSRAM-heavy work (such as LVGL display flushes or PSRAM DMA reads) while BLE is advertising and waiting for a connection request. For small, frequently read buffers, allocate explicitly in internal SRAM (`heap_caps_malloc(size, MALLOC_CAP_INTERNAL)`) so `CONFIG_SPIRAM_USE_MALLOC` does not place them in PSRAM.
 
 ### Lower PSRAM `MR0` drive strength
 
@@ -82,11 +82,11 @@ extern "C" IRAM_ATTR void __wrap_esp_rom_opiflash_exec_cmd(
 }
 ```
 
-See [drive.cc](firmware/main/drive.cc) for the full version with one-shot RTC recovery and a 12 MB read-back verifier. Validate on your own hardware across temperature and voltage: both of our boards passed 12 MB checks with zero errors at half (`1`) and quarter (`2`) strength, while eighth (`3`) failed to boot on board A.
+This snippet applies on every boot. If your board cannot run at the chosen drive strength, it will keep failing to start until you reflash it. See [drive.cc](firmware/main/drive.cc) for the full version with one-shot RTC recovery and a 12 MB read-back verifier. Validate on your own hardware across temperature and voltage: both of our boards passed 12 MB checks with zero errors at half (`1`) and quarter (`2`) strength, while eighth (`3`) failed to boot on board A.
 
 ### Run PSRAM at 40 MHz
 
-If half the PSRAM bandwidth is enough for your display or audio workload, switch back to ESP-IDF's `menuconfig` default:
+If half the PSRAM bandwidth is enough for your display or memory workload, switch back to ESP-IDF's `menuconfig` default:
 
 ```ini
 # sdkconfig.defaults
